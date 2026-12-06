@@ -13,6 +13,8 @@ import { mcp } from './mcp.js';
 import { syncNotes } from './sync.js';
 import { applierApi } from './writes.js';
 import { receiveCapture, summarizeDue } from './capture.js';
+import { managerApi, requireManager } from './manager.js';
+import { ToolError } from './tools.js';
 import {
   authConfigured, bearer, checkPassword, clearFailures, consentPage, lockedOut, loginPage, recordFailure,
   safeNext, sameText, sessionCookie, signedIn, statusPage,
@@ -117,12 +119,17 @@ export default {
     const url = new URL(req.url);
     try {
       if (url.pathname === '/health') return secure(json({ ok: true, service: 'talisman' }));
+      if (url.pathname.startsWith('/api/manager/')) {
+        if (!env.MANAGER_TOKEN || !sameText(bearer(req), env.MANAGER_TOKEN)) return secure(json({ error: 'unauthorized' }, 401));
+        return secure(await managerApi(req, env, url));
+      }
       if (url.pathname === '/api/sync/notes' || url.pathname.startsWith('/api/applier/')) { // the vault machine only
         if (!env.SYNC_TOKEN || !sameText(bearer(req), env.SYNC_TOKEN)) return secure(json({ error: 'unauthorized' }, 401));
         return secure(url.pathname === '/api/sync/notes' ? await syncNotes(req, env) : await applierApi(req, env, url, config(env)));
       }
       if (url.pathname === '/api/capture') { // coding agents' capture hooks (bearer TALISMAN_TOKEN)
         if (!env.TALISMAN_TOKEN || !sameText(bearer(req), env.TALISMAN_TOKEN)) return secure(json({ error: 'unauthorized' }, 401));
+        await requireManager(env);
         return secure(await receiveCapture(req, env, ctx, config(env)));
       }
       if (OAUTH_PATH.test(url.pathname)) {
@@ -142,6 +149,7 @@ export default {
       if (url.pathname === '/' && req.method === 'GET') return html(statusPage(authConfigured(env)));
       return secure(json({ error: 'not found' }, 404));
     } catch (e) {
+      if (e instanceof ToolError) return secure(json({ error: e.message }, 503));
       console.error('request failed', url.pathname, e);
       return secure(json({ error: 'server error' }, 500));
     }

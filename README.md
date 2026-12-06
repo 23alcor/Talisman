@@ -102,7 +102,7 @@ It sends only notes that changed and removes notes you deleted. `--exclude Templ
   `claude mcp add --transport http talisman https://talisman.YOU.workers.dev/mcp --header "Authorization: Bearer $(cat ~/.config/talisman/mcp-token)"`
 - **Other terminal tools:** any client that speaks MCP over HTTP can send `Authorization: Bearer <mcp-token>`.
 
-The connector has six read tools (`whoami`, `search_notes`, `read_note`, `list_notes`, `related_notes`, `recent_sessions`) and three write tools (`log_session`, `create_note`, `write_status`).
+The connector has six direct read tools (`whoami`, `search_notes`, `read_note`, `list_notes`, `related_notes`, `recent_sessions`), three write tools (`log_session`, `create_note`, `write_status`), and `get_context` for source-cited retrieval through a local small model. See [Local context manager](manager/README.md) for the Mac worker and optional fail-closed access policy.
 
 **5. Let AIs write**
 

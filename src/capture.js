@@ -9,6 +9,7 @@
 // SUMMARY_REASONING (vars). A cron trigger sweeps for chats that have gone quiet.
 import { localNow } from './config.js';
 import { CATEGORIES, enqueueWrite, redactSecrets } from './writes.js';
+import { localSummary, managerStatus } from './manager.js';
 
 const MAX_TRANSCRIPT = 1_500_000; // characters stored per chat
 const MODEL_CHARS = 400_000;      // what the model reads; longer chats keep the start and the end
@@ -127,6 +128,11 @@ function transcriptInput(c) {
 }
 
 async function callModel(env, cfg, c, targets) {
+  if (env.SUMMARY_PROVIDER === 'local') {
+    // Keep local inference bounded; the full transcript is still retained for the vault.
+    const text = c.transcript.length > 24000 ? c.transcript.slice(0, 6000) + '\n[... middle omitted for local summary ...]\n' + c.transcript.slice(-18000) : c.transcript;
+    return localSummary(env, instructions(cfg, targets), transcriptInput({ ...c, transcript: text }), SCHEMA);
+  }
   if (!env.OPENAI_API_KEY) throw new Error('Summaries need an API key: set the OPENAI_API_KEY secret.');
   const effort = env.SUMMARY_REASONING || 'low';
   const ctrl = new AbortController();
@@ -188,7 +194,9 @@ export function sessionPayload(cfg, c, s, targets) {
 // Each chat is claimed first, so two runs never summarize the same one.
 export async function summarizeDue(env, cfg, limit = 3) {
   const db = env.DB, now = Date.now();
-  if (!env.OPENAI_API_KEY) return { summarized: 0, reason: 'no OPENAI_API_KEY' };
+  if (env.SUMMARY_PROVIDER === 'local') {
+    if (!(await managerStatus(env)).online) return { summarized: 0, reason: 'local manager offline' };
+  } else if (!env.OPENAI_API_KEY) return { summarized: 0, reason: 'no OPENAI_API_KEY' };
   const { results } = await db.prepare(`UPDATE captures SET status = 'summarizing', claimed_at = ?1, attempts = attempts + 1
     WHERE id IN (SELECT id FROM captures WHERE (status = 'waiting' AND quiet_until <= ?1) OR (status = 'summarizing' AND claimed_at < ?2)
                  ORDER BY quiet_until LIMIT ?3)

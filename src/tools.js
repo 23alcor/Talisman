@@ -2,6 +2,7 @@
 // so they keep working when the owner's computers are off. Every result says how fresh the mirror is.
 import { addDays, localNow } from './config.js';
 import { writerStatus } from './writes.js';
+import { managerStatus } from './manager.js';
 
 export class ToolError extends Error {}
 
@@ -91,7 +92,7 @@ export function readTools(env, cfg) {
     async whoami() {
       const about = await db.prepare('SELECT path, body FROM notes WHERE lower(title) = lower(?1) ORDER BY length(path) LIMIT 1').bind(cfg.aboutNote).first();
       return {
-        name: cfg.owner || null, now: localNow(cfg.tz), time_zone: cfg.tz, mirror: await mirrorStatus(db), writing: await writerStatus(env),
+        name: cfg.owner || null, now: localNow(cfg.tz), time_zone: cfg.tz, mirror: await mirrorStatus(db), writing: await writerStatus(env), manager: await managerStatus(env),
         about_me_path: about?.path || null,
         about_me_truncated: (about?.body.length || 0) > 4000,
         about_me: about?.body.slice(0, 4000) || `No "${cfg.aboutNote}" note yet. Use search_notes and recent_sessions to learn about them.`,
