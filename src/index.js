@@ -15,6 +15,8 @@ import { applierApi } from './writes.js';
 import { receiveCapture, summarizeDue } from './capture.js';
 import { managerApi, requireManager } from './manager.js';
 import { ToolError } from './tools.js';
+import { viewerApi, viewerPage } from './viewer.js';
+import graphBundle from './graph-bundle.js';
 import {
   authConfigured, bearer, checkPassword, clearFailures, consentPage, lockedOut, loginPage, recordFailure,
   safeNext, sameText, sessionCookie, signedIn, statusPage,
@@ -118,6 +120,18 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     try {
+      if (url.pathname === '/viewer' || url.pathname === '/viewer/graph-lib.js' || url.pathname.startsWith('/viewer/api/')) {
+        if (req.method !== 'GET') return secure(json({ error: 'method not allowed' }, 405));
+        if (!(await signedIn(req, env))) return url.pathname === '/viewer' ? redirect('/login?next=%2Fviewer') : secure(json({ error: 'unauthorized' }, 401));
+        if (url.pathname === '/viewer/graph-lib.js') return secure(new Response(graphBundle, { headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' } }));
+        if (url.pathname === '/viewer') {
+          const response = html(viewerPage);
+          response.headers.set('content-security-policy', "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+          return response;
+        }
+        if (!['/viewer/api/graph', '/viewer/api/note', '/viewer/api/activity'].includes(url.pathname)) return secure(json({ error: 'not found' }, 404));
+        return secure(await viewerApi(env, url));
+      }
       if (url.pathname === '/health') return secure(json({ ok: true, service: 'talisman' }));
       if (url.pathname.startsWith('/api/manager/')) {
         if (!env.MANAGER_TOKEN || !sameText(bearer(req), env.MANAGER_TOKEN)) return secure(json({ error: 'unauthorized' }, 401));

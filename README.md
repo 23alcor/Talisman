@@ -49,6 +49,10 @@ flowchart LR
 | Capture | Hooks that send coding-agent conversations in as they grow |
 | Backup (optional) | Nightly encrypted snapshots of the vault to S3-compatible storage |
 
+## Vault viewer
+
+Open `/viewer` on your Talisman instance and sign in with the owner password. The read-only viewer shows the synced note graph, folders, note contents, and recent capture and vault-write activity. Capture eligibility is the quiet-period deadline; processing can happen later on the scheduled sweep. The vault graph requires the context manager when `MANAGER_REQUIRED` is enabled.
+
 ## Set up
 
 You need a Cloudflare account (the free plan is enough), Node 22.13 or newer, and Python 3.9 or newer on the machine that holds your vault. Everything runs in your own Cloudflare account: your notes are stored in your own D1 database and nowhere else.

@@ -28,3 +28,5 @@ __pycache__/
 .venv/
 dist/
 .DS_Store
+
+src/graph-bundle.js

@@ -11,15 +11,22 @@
     "db:migrate": "wrangler d1 migrations apply talisman --remote",
     "db:migrate:local": "wrangler d1 migrations apply talisman --local",
     "set-password": "node scripts/set-password.mjs",
-    "test": "node --import ./test/shims.mjs --test test/*.test.mjs && python3 -B -m unittest discover -s sync && python3 -B -m unittest discover -s capture && python3 -B -m unittest discover -s manager"
+    "test": "node --import ./test/shims.mjs --test test/*.test.mjs && python3 -B -m unittest discover -s sync && python3 -B -m unittest discover -s capture && python3 -B -m unittest discover -s manager",
+    "build:graph": "node scripts/build-graph.mjs",
+    "predev": "npm run build:graph",
+    "predeploy": "npm run build:graph",
+    "pretest": "npm run build:graph",
+    "postinstall": "npm run build:graph"
   },
   "engines": {
     "node": ">=22.13"
   },
   "dependencies": {
-    "@cloudflare/workers-oauth-provider": "^1.2.4"
+    "@cloudflare/workers-oauth-provider": "^1.2.4",
+    "3d-force-graph": "^1.80.3"
   },
   "devDependencies": {
+    "esbuild": "^0.28.2",
     "wrangler": "^4.150.0"
   }
 }
