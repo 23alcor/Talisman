@@ -1,5 +1,7 @@
 import { planRoute, segmentClear } from '../src/traffic.js';
+import { assignPlanetOrbits, classifySystems, collectFolders, groupFloatingNodes } from '../src/systems.js';
 import { Group, Mesh, SphereGeometry, ShaderMaterial, Sprite, SpriteMaterial, CanvasTexture, AdditiveBlending, PointLight, ConeGeometry, MeshBasicMaterial, BufferGeometry, Float32BufferAttribute, Line, LineBasicMaterial, Vector3 } from 'three';
+window.talismanSystems = { assignPlanetOrbits, classifySystems, collectFolders, groupFloatingNodes };
 window.createTalismanStar = radius => {
   const group = new Group();
   const material = new ShaderMaterial({

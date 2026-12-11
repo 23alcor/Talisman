@@ -1,7 +1,26 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { runInNewContext } from 'node:vm';
+import { build } from 'esbuild';
+import graphBundle from '../src/graph-bundle.js';
 import { sessionCookie } from '../src/auth.js';
 import { call, seeded } from './env.mjs';
+
+test('bundled viewer uses graph helpers that run in the browser', async () => {
+  const bundle = await build({ entryPoints:['src/viewer.js'], bundle:true, platform:'node', format:'esm', keepNames:true, write:false });
+  const { viewerPage } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const script = viewerPage.match(/<script>\n([\s\S]*)<\/script>/)[1];
+  assert.doesNotMatch(script, /\b__name\b/);
+  const browser = { window:{}, performance:{now:()=>0}, console:{warn(){}}, setTimeout, clearTimeout, setInterval:()=>0, clearInterval:()=>{} };
+  runInNewContext(graphBundle, browser, {timeout:5000});
+  const systems = browser.window.talismanSystems;
+  assert.deepEqual([...systems.collectFolders([{folder:'Projects/Example'}]).keys()], ['Projects','Projects/Example']);
+  const planets = [{id:'example',degree:5}];
+  systems.assignPlanetOrbits(planets, 50);
+  assert.ok(planets[0].orbitRadius > 50);
+  assert.equal(systems.classifySystems(planets, []).size, 0);
+  assert.equal(systems.groupFloatingNodes(planets, []).get('example').id, 'example');
+});
 
 test('viewer is private, read-only, and shows mirror and queue data', async () => {
   const env = await seeded();
