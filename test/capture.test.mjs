@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import worker from '../src/index.js';
 import { captureTargets, summarizeDue } from '../src/capture.js';
 import { config } from '../src/config.js';
+import { sessionCookie } from '../src/auth.js';
 import { SYNC_TOKEN, call, putNotes, seeded } from './env.mjs';
 
 const realFetch = globalThis.fetch;
@@ -32,6 +33,10 @@ const send = async (env, body, token = env.TALISMAN_TOKEN) => {
 const capture = (env) => env.DB.prepare('SELECT * FROM captures').first();
 const writes = async (env) => (await env.DB.prepare('SELECT * FROM writes ORDER BY seq').all()).results.map((w) => ({ ...w, payload: JSON.parse(w.payload) }));
 const due = (env) => env.DB.raw.prepare('UPDATE captures SET quiet_until = 0').run();
+const confirm = async (env, project = '') => {
+  const c=await capture(env);
+  return call(env,'/viewer/api/review',{method:'POST',headers:{cookie:(await sessionCookie(env)).split(';')[0],'content-type':'application/json'},body:JSON.stringify({id:c.id,revision:c.revision,project})});
+};
 
 test('only the connector token can send captures', async () => {
   const env = await seeded(KEYED);
@@ -55,7 +60,7 @@ test('one record per chat: it grows in place, and repeats or late copies change 
   assert.equal(c.started_at, '2026-11-23T14:00:00.000Z');
 });
 
-test('a quiet chat is summarized into a session write, with its project matched and its transcript linked', async () => {
+test('a quiet chat requires confirmation before its session write is queued', async () => {
   const env = await seeded(KEYED);
   await putNotes(env, { notes: [{ path: 'Projects/Lantern/Lantern.md', title: 'Lantern', body: '---\ntype: project\naliases: [lamp app]\n---\n# Lantern\nA reading lamp app.' }] });
   const calls = fakeModel();
@@ -68,6 +73,9 @@ test('a quiet chat is summarized into a session write, with its project matched 
   assert.equal(calls[0].auth, 'Bearer test-key');
   assert.match(calls[0].body.instructions, /- Lantern · project · lamp app; A reading lamp app\./);
   assert.match(calls[0].body.input[0].content, /Working directory: \/home\/sam\/lamp[\s\S]*TRANSCRIPT:\nTool: claude-code/);
+  assert.equal((await capture(env)).status, 'needs_review');
+  assert.equal((await writes(env)).length, 0);
+  assert.equal((await confirm(env,'Lantern')).status,200);
   const [w] = await writes(env);
   assert.equal(w.key, 'session:cap_cap1234567890');
   assert.equal(w.payload.project, 'Lantern');
@@ -85,10 +93,14 @@ test('as the chat grows the same session note is updated; when it ends it is due
   await send(env, { transcript: chat(1) });
   await due(env);
   await summarizeDue(env, config(env));
+  assert.equal((await confirm(env)).status,200);
   const ended = (await send(env, { transcript: chat(4), final: true })).body; // ended: no quiet period
   assert.ok(Date.parse(ended.summarize_after) <= Date.now());
   assert.equal((await writes(env)).length, 1); // summarized by the next cron run, not inside the request
   await summarizeDue(env, config(env));
+  assert.equal((await capture(env)).status, 'needs_review');
+  assert.equal((await writes(env)).length, 1); // the new revision also needs confirmation
+  assert.equal((await confirm(env)).status,200);
   const ws = await writes(env);
   assert.deepEqual(ws.map((w) => [w.key, w.revision, w.status]), [['session:cap_cap1234567890', 1, 'superseded'], ['session:cap_cap1234567890', 2, 'queued']]);
   assert.equal(ws[1].payload.project, ''); // the model's guess wasn't a real target
@@ -110,7 +122,7 @@ test('model failures are retried later, then given up on until the chat grows ag
   await send(env, { transcript: chat(2) });
   await due(env);
   assert.equal((await summarizeDue(env, config(env))).summarized, 1);
-  assert.equal((await capture(env)).status, 'done');
+  assert.equal((await capture(env)).status, 'needs_review');
 });
 
 test('without an API key nothing is summarized, and secrets in a summary are blanked', async () => {
@@ -123,8 +135,8 @@ test('without an API key nothing is summarized, and secrets in a summary are bla
   fakeModel({ next: ['rotate sk-abcdefghijklmnopqrstuvwxyz123456'] });
   await send(keyed, { transcript: chat(1), final: true });
   await summarizeDue(keyed, config(keyed));
-  const [w] = await writes(keyed);
-  assert.deepEqual(w.payload.next_steps, ['rotate [REDACTED]']);
+  const c = await capture(keyed);
+  assert.deepEqual(JSON.parse(c.review_payload).next_steps, ['rotate [REDACTED]']);
 });
 
 test('the applier fetches a captured transcript with the sync token', async () => {
@@ -153,7 +165,8 @@ test('the cron trigger sweeps quiet chats, and targets come from project, course
   const waits = [];
   await worker.scheduled({ cron: '*/5 * * * *' }, env, { waitUntil: (p) => waits.push(p) });
   await Promise.all(waits);
-  assert.equal((await writes(env)).length, 1);
+  assert.equal((await capture(env)).status, 'needs_review');
+  assert.equal((await writes(env)).length, 0);
 });
 
 function meetingPdf(text) {
@@ -185,6 +198,9 @@ test('a PDF transcript gets a receipt, a project hint and an eligible session fo
   assert.equal((await (await upload(pdf)).json()).changed,false);
   fakeModel({target:''});
   assert.equal((await summarizeDue(env,config(env))).summarized,1);
+  assert.equal((await capture(env)).status,'needs_review');
+  assert.equal((await writes(env)).length,0);
+  assert.equal((await confirm(env,'Lantern')).status,200);
   assert.equal((await writes(env))[0].payload.project,'Lantern');
   assert.equal((await upload(Buffer.from('not pdf'))).status,400);
   assert.equal((await upload(meetingPdf('unmatched'),'Not a real project')).status,400);
@@ -215,12 +231,14 @@ test('ambiguous meeting waits for project review and only one current review is 
   assert.equal((await writes(env)).length,1);
 });
 
-test('a meeting explicitly mentioning a single selected project is queued automatically', async () => {
+test('a clear meeting project still needs confirmation', async () => {
   const env=await seeded(KEYED);
   await putNotes(env,{notes:[{path:'Projects/Lantern.md',title:'Lantern',body:'---\ntype: project\n---\nA reading lamp.'}]});
   fakeModel({target:'Lantern',project_evidence:'the Lantern project'});
   await send(env,{source:'conversate',transcript:'Today we discussed the Lantern project.',final:true});
   await summarizeDue(env,config(env));
-  assert.equal((await capture(env)).status,'done');
+  assert.equal((await capture(env)).status,'needs_review');
+  assert.equal((await writes(env)).length,0);
+  assert.equal((await confirm(env,'Lantern')).status,200);
   assert.equal((await writes(env))[0].payload.project,'Lantern');
 });

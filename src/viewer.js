@@ -12,7 +12,7 @@ export async function viewerApi(env, url) {
         COALESCE(NULLIF(CASE WHEN json_valid(w.payload) THEN json_extract(w.payload, '$.project') END, ''), NULLIF(CASE WHEN json_valid(c.review_payload) THEN json_extract(c.review_payload, '$.project') END,''), c.hint_target) AS project,
         COALESCE(CASE WHEN json_valid(w.payload) THEN json_extract(w.payload, '$.summary') END, CASE WHEN json_valid(c.review_payload) THEN json_extract(c.review_payload, '$.summary') END) AS summary,c.review_reason
         FROM captures c LEFT JOIN writes w ON w.seq=(SELECT seq FROM writes WHERE key='session:cap_' || c.id ORDER BY revision DESC LIMIT 1)
-        ORDER BY c.updated_at DESC`).all(),
+        ORDER BY CASE WHEN c.status='needs_review' THEN 0 ELSE 1 END, c.updated_at DESC`).all(),
       managerStatus(env), writerStatus(env), captureTargets(env),
     ]);
     const provider=env.SUMMARY_PROVIDER==='local'?'local':'remote';
@@ -163,7 +163,7 @@ async function activity(){
   const filters=text('div','','activity-filters'),project=document.createElement('input'),stage=document.createElement('select'),toggle=text('button','Show all','back'),shown=text('span','','muted');
   project.type='search';project.placeholder='Filter projects';project.setAttribute('aria-label','Filter by project');stage.setAttribute('aria-label','Filter by status');
   for(const [value,label] of [['','All statuses'],['waiting','Waiting'],['processing','Processing'],['needs_review','Needs project review'],['vault','Waiting for vault'],['saved','Saved to vault'],['failed','Needs attention']]){const o=document.createElement('option');o.value=value;o.textContent=label;stage.append(o)}
-  filters.append(project,stage,toggle,shown);wrap.append(status,refresh,filters,rows);$('activityPanel').append(wrap);let fetching=false,all=false,latest=null;
+  filters.append(project,stage,toggle,shown);wrap.append(status,refresh,filters,rows);$('activityPanel').append(wrap);let fetching=false,all=false,latest=null;const reviewSelections=new Map();
   function stageOf(c){if(c.status==='needs_review')return 'needs_review';if(c.status==='error'||c.status==='done'&&c.write_status==='failed')return 'failed';if(c.status==='waiting')return 'waiting';if(c.status==='summarizing')return 'processing';if(c.status==='done'&&c.write_status==='saved')return 'saved';if(c.status==='done'&&(c.write_status==='queued'||c.write_status==='applying'))return 'vault';return 'processing'}
   function render(data){
       rows.replaceChildren(text('h2','Received transcripts'));
@@ -191,7 +191,7 @@ async function activity(){
           const choose=document.createElement('select');choose.setAttribute('aria-label','Project for '+(c.project||'transcript'));
           const none=document.createElement('option');none.value='';none.textContent='Leave unassigned';choose.append(none);
           for(const name of data.projects||[]){const option=document.createElement('option');option.value=name;option.textContent=name;choose.append(option)}
-          choose.value=c.project||'';const save=text('button','Confirm project','back');
+          const selectionKey=c.id+':'+c.revision;choose.value=reviewSelections.get(selectionKey)??c.project??'';choose.onchange=()=>reviewSelections.set(selectionKey,choose.value);const save=text('button','Confirm project','back');
           save.onclick=async()=>{save.disabled=true;try{const r=await fetch('/viewer/api/review',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({id:c.id,revision:c.revision,project:choose.value})});const result=await r.json();if(!r.ok)throw Error(result.error||'Could not save review');await load()}catch(e){detail.append(text('small',e.message,'error'))}finally{save.disabled=false}};
           detail.append(choose,save);
         }

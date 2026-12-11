@@ -8,7 +8,7 @@
 // Summaries use an OpenAI-compatible Responses API: OPENAI_API_KEY (secret), SUMMARY_MODEL, SUMMARY_BASE_URL and
 // SUMMARY_REASONING (vars). A cron trigger sweeps for chats that have gone quiet.
 import { localNow } from './config.js';
-import { CATEGORIES, enqueueWrite, redactSecrets } from './writes.js';
+import { CATEGORIES, redactSecrets } from './writes.js';
 import { localSummary, managerStatus } from './manager.js';
 import { extractTranscript } from './transcript-pdf.js';
 
@@ -241,22 +241,11 @@ export async function summarizeDue(env, cfg, limit = 3) {
     try {
       const s = await callModel(env, cfg, c, targets);
       const payload = sessionPayload(cfg, c, s, targets);
-      // shortcut: only an unambiguous exact project name is auto-filed; calibrate broader matching against reviewed examples.
-      const mentions=(text,name)=>{const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');return new RegExp('(?:^|[^\\p{L}\\p{N}])'+escaped+'(?=$|[^\\p{L}\\p{N}])','iu').test(text)};
-      const matches=targets.filter(t=>t.name.length>=5 && mentions(c.transcript,t.name));
-      const evidence=clip(s.project_evidence,240);
-      const clear=Boolean(c.hint_target) || (matches.length===1 && payload.project===matches[0].name && evidence && c.transcript.includes(evidence) && mentions(evidence,matches[0].name));
-      if(meetingSource(c.source) && !clear){
-        const quote=clip(s.project_evidence,240);
-        const reason=quote && c.transcript.includes(quote) ? 'Transcript: “'+redactSecrets(quote)+'”' : 'No verified excerpt available; review the suggested project.';
-        await db.prepare(`UPDATE captures SET summarized_rev=?2,attempts=0,error=NULL,review_payload=?3,review_reason=?4,
-          status=CASE WHEN revision=?2 THEN 'needs_review' ELSE 'waiting' END WHERE id=?1`)
-          .bind(c.id,c.revision,JSON.stringify(payload),reason).run();
-      } else {
-        await enqueueWrite(env, { kind: 'session', key: 'session:' + payload.session_id, payload, source: payload.source });
-        await db.prepare(`UPDATE captures SET summarized_rev = ?2, attempts = 0, error = NULL,
-          status = CASE WHEN revision = ?2 THEN 'done' ELSE 'waiting' END WHERE id = ?1`).bind(c.id, c.revision).run();
-      }
+      const quote=clip(s.project_evidence,240);
+      const reason=quote && c.transcript.includes(quote) ? 'Transcript: “'+redactSecrets(quote)+'”' : 'Confirm the project or leave this item unassigned.';
+      await db.prepare(`UPDATE captures SET summarized_rev=?2,attempts=0,error=NULL,review_payload=?3,review_reason=?4,
+        status=CASE WHEN revision=?2 THEN 'needs_review' ELSE 'waiting' END WHERE id=?1`)
+        .bind(c.id,c.revision,JSON.stringify(payload),reason).run();
       summarized++;
     } catch (e) {
       console.error('capture summary', c.id, e?.message);

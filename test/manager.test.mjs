@@ -81,7 +81,7 @@ test('local capture summaries wait for Mac readiness without consuming attempts'
   assert.deepEqual(await summarizeDue(env, config(env)), { summarized: 0, reason: 'local manager offline' });
 });
 
-test('a local capture summary goes through the Mac job queue into the normal vault write queue', async () => {
+test('a local capture summary waits for confirmation after the Mac job', async () => {
   const env = await seeded({ ...EXTRA, SUMMARY_PROVIDER: 'local', MANAGER_SUMMARY_WAIT_MS: '3000' });
   await heartbeat(env);
   await call(env, '/api/capture', { method: 'POST', headers: { authorization: `Bearer ${env.TALISMAN_TOKEN}` },
@@ -94,6 +94,8 @@ test('a local capture summary goes through the Mac job queue into the normal vau
     changed: ['Fixed deploy.sh'], decisions: [], next: [], covered: [], key_ideas: [], unclear: [], review: [], links: [], concepts: [] };
   assert.equal((await done(env, job, result)).status, 200);
   assert.equal((await pending).summarized, 1);
-  const row = await env.DB.prepare("SELECT * FROM writes WHERE kind='session'").first();
-  assert.equal(JSON.parse(row.payload).summary, 'Fixed deployment.');
+  const row = await env.DB.prepare("SELECT status, review_payload FROM captures WHERE id='local-summary-test'").first();
+  assert.equal(row.status, 'needs_review');
+  assert.equal(JSON.parse(row.review_payload).summary, 'Fixed deployment.');
+  assert.equal(await env.DB.prepare("SELECT COUNT(*) AS n FROM writes WHERE kind='session'").first('n'), 0);
 });

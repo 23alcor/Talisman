@@ -78,3 +78,13 @@ test('activity links each received capture to its latest vault write without exp
   assert.equal(failed.captures[0].status,'error');
   assert.equal(failed.captures[0].attempts,3);
 });
+
+test('older items needing confirmation appear before newer activity', async () => {
+  const env=await seeded();
+  for(const [id,status,time] of [['newer','done','2026-12-10T12:00:00Z'],['older','needs_review','2026-12-01T12:00:00Z'],['new-review','needs_review','2026-12-05T12:00:00Z']]){
+    await env.DB.prepare('INSERT INTO captures (id,source,transcript,status,received_at,updated_at) VALUES (?1,?2,?3,?4,?5,?5)').bind(id,'conversate','test',status,time).run();
+  }
+  const headers={cookie:(await sessionCookie(env)).split(';')[0]};
+  const activity=await (await call(env,'/viewer/api/activity',{headers})).json();
+  assert.deepEqual(activity.captures.map(c=>c.id),['new-review','older','newer']);
+});
