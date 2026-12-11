@@ -12,7 +12,9 @@ export async function viewerApi(env, url) {
         COALESCE(NULLIF(CASE WHEN json_valid(w.payload) THEN json_extract(w.payload, '$.project') END, ''), NULLIF(CASE WHEN json_valid(c.review_payload) THEN json_extract(c.review_payload, '$.project') END,''), c.hint_target) AS project,
         COALESCE(CASE WHEN json_valid(w.payload) THEN json_extract(w.payload, '$.summary') END, CASE WHEN json_valid(c.review_payload) THEN json_extract(c.review_payload, '$.summary') END) AS summary,c.review_reason
         FROM captures c LEFT JOIN writes w ON w.seq=(SELECT seq FROM writes WHERE key='session:cap_' || c.id ORDER BY revision DESC LIMIT 1)
-        ORDER BY CASE WHEN c.status='needs_review' THEN 0 ELSE 1 END, c.updated_at DESC`).all(),
+        ORDER BY CASE WHEN c.status='needs_review' THEN 0
+          WHEN COALESCE(NULLIF(CASE WHEN json_valid(w.payload) THEN json_extract(w.payload, '$.project') END, ''), NULLIF(CASE WHEN json_valid(c.review_payload) THEN json_extract(c.review_payload, '$.project') END,''), NULLIF(c.hint_target,'')) IS NULL THEN 1
+          ELSE 2 END, c.updated_at DESC`).all(),
       managerStatus(env), writerStatus(env), captureTargets(env),
     ]);
     const provider=env.SUMMARY_PROVIDER==='local'?'local':'remote';
