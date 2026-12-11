@@ -1,0 +1,7 @@
+{
+  "name": "talisman-g2-meetings",
+  "private": true,
+  "type": "module",
+  "scripts": { "build": "node build.mjs", "test": "node --test test/*.test.mjs" },
+  "dependencies": { "@evenrealities/even_hub_sdk": "0.0.16" }
+}

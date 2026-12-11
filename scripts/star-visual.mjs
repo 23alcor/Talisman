@@ -19,14 +19,13 @@ window.createTalismanStar = radius => {
   return group;
 };
 
-
 window.createTalismanTraffic = (edges, nodes, sunRadius) => {
   const group=new Group(), up=new Vector3(0,1,0);
   const ships=edges.slice(0,16).map((edge,index)=>{
-    const mesh=new Mesh(new ConeGeometry(1.5,5,7),new MeshBasicMaterial({color:0xb8eaff}));
+    const mesh=new Mesh(new ConeGeometry(1.5,5,7),new MeshBasicMaterial({color:0xb8eaff,transparent:true}));
     const trail=new Line(new BufferGeometry(),new LineBasicMaterial({color:0x79cfff,transparent:true,opacity:.55,depthWrite:false}));
     mesh.raycast=trail.raycast=()=>{};group.add(mesh,trail);mesh.visible=trail.visible=false;
-    return {edge,index,mesh,trail,route:null,last:null,next:0};
+    return {edge,index,mesh,trail,route:null,last:null,next:performance.now()+index*900};
   });
   function sphere(n){return {x:n.x,y:n.y,z:n.z,radius:(n.sun?sunRadius:n.degree>=5?3*Math.sqrt(1+n.degree):3)+2}}
   function update(now){
@@ -34,15 +33,31 @@ window.createTalismanTraffic = (edges, nodes, sunRadius) => {
       const {source,target}=ship.edge;
       if(![source.x,source.y,source.z,target.x,target.y,target.z].every(Number.isFinite))continue;
       const obstacles=nodes.filter(n=>n!==source&&n!==target&&[n.x,n.y,n.z].every(Number.isFinite)).map(sphere);
-      const cycle=Math.floor(now/22000+ship.index*.137);if((!ship.route||cycle!==ship.cycle)&&now>=ship.next){ship.route=planRoute(sphere(source),sphere(target),obstacles);ship.next=now+1000;ship.cycle=cycle;ship.last=null}
-      const route=ship.route;if(!route){ship.mesh.visible=ship.trail.visible=false;continue}
-      const progress=((now/22000+ship.index*.137)%1)*(route.length-1), i=Math.min(route.length-2,Math.floor(progress)), fraction=progress-i;
+      if(!ship.route&&now>=ship.next){
+        const origin=ship.last&&segmentClear(ship.last,ship.last,obstacles)?{...ship.last,radius:0}:sphere(source);
+        ship.route=planRoute(origin,sphere(target),obstacles);ship.next=now+1000;
+        if(ship.route){ship.resuming=!!ship.last;ship.started=now;}
+      }
+      const route=ship.route;
+      if(!route){
+        // Wait at the last safe position while a new path is sought.
+        const safe=ship.last&&segmentClear(ship.last,ship.last,obstacles);
+        ship.mesh.visible=!!safe;ship.trail.visible=false;continue;
+      }
+      const elapsed=(now-ship.started)/22000;
+      if(elapsed>=1){ship.route=null;ship.last=null;ship.next=now;ship.mesh.visible=ship.trail.visible=false;continue}
+      const progress=elapsed*(route.length-1),i=Math.min(route.length-2,Math.floor(progress)),fraction=progress-i;
       const a=route[i],b=route[i+1],p={x:a.x+(b.x-a.x)*fraction,y:a.y+(b.y-a.y)*fraction,z:a.z+(b.z-a.z)*fraction};
-      const trailStart=Math.max(0,i-14), trailPoints=[...route.slice(trailStart,i+1),p];
-      const safe=segmentClear(p,p,obstacles)&&(!ship.last||segmentClear(ship.last,p,obstacles))&&trailPoints.slice(1).every((point,j)=>segmentClear(trailPoints[j],point,obstacles));
-      if(!safe){ship.mesh.visible=ship.trail.visible=false;ship.last=null;ship.route=null;ship.next=now+500;continue}
-      ship.mesh.visible=ship.trail.visible=true;ship.mesh.position.set(p.x,p.y,p.z);
+      if(!segmentClear(p,p,obstacles)||ship.last&&!segmentClear(ship.last,p,obstacles)){
+        ship.route=null;ship.next=now;ship.trail.visible=false;
+        ship.mesh.visible=!!ship.last&&segmentClear(ship.last,ship.last,obstacles);continue;
+      }
+      const trailPoints=[p];
+      for(let j=i;j>=Math.max(0,i-14);j--){if(!segmentClear(route[j],trailPoints[0],obstacles))break;trailPoints.unshift(route[j])}
+      const fade=Math.min(1,ship.resuming?1:elapsed*12,(1-elapsed)*12);
+      ship.mesh.visible=true;ship.mesh.material.opacity=fade;ship.mesh.position.set(p.x,p.y,p.z);
       ship.mesh.quaternion.setFromUnitVectors(up,new Vector3(b.x-a.x,b.y-a.y,b.z-a.z).normalize());
+      ship.trail.visible=trailPoints.length>1;ship.trail.material.opacity=.55*fade;
       ship.trail.geometry.setAttribute('position',new Float32BufferAttribute(trailPoints.flatMap(q=>[q.x,q.y,q.z]),3));ship.trail.geometry.computeBoundingSphere();ship.last=p;
     }
   }

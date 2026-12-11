@@ -10,6 +10,7 @@
 import { localNow } from './config.js';
 import { CATEGORIES, enqueueWrite, redactSecrets } from './writes.js';
 import { localSummary, managerStatus } from './manager.js';
+import { extractTranscript } from './transcript-pdf.js';
 
 const MAX_TRANSCRIPT = 1_500_000; // characters stored per chat
 const MODEL_CHARS = 400_000;      // what the model reads; longer chats keep the start and the end
@@ -17,6 +18,7 @@ const STALE_MS = 10 * 60e3;       // a summary that hasn't finished by then is r
 const RETRY_MS = 15 * 60e3;
 const MAX_ATTEMPTS = 3;
 const ID = /^[A-Za-z0-9._:-]{8,100}$/;
+const meetingSource = source => ['conversate', 'meeting', 'g2-meeting'].includes(source);
 
 const clip = (s, n) => (typeof s === 'string' ? s.trim().slice(0, n) : '');
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -25,7 +27,12 @@ const isoOrNull = (s) => (typeof s === 'string' && !Number.isNaN(Date.parse(s)) 
 
 export async function receiveCapture(req, env, ctx, cfg) {
   if (req.method !== 'POST') return json({ error: 'not found' }, 404);
-  const b = await req.json().catch(() => null);
+  let b;
+  if ((req.headers.get('content-type') || '').includes('multipart/form-data')) {
+    try { b = await extractTranscript(req); }
+    catch (e) { return json({ error: e.message }, e.status || 400); }
+    b.source = clip(b.source, 40) || new URL(req.url).searchParams.get('source') || 'meeting';
+  } else b = await req.json().catch(() => null);
   if (!b || typeof b.capture_id !== 'string' || !ID.test(b.capture_id)) return json({ error: 'capture_id must be 8–100 letters, digits or . _ : -' }, 400);
   if (typeof b.transcript !== 'string' || !b.transcript.trim()) return json({ error: 'transcript is required' }, 400);
   if (b.transcript.length > MAX_TRANSCRIPT) return json({ error: `transcript is over ${MAX_TRANSCRIPT} characters; send the start and the end` }, 413);
@@ -33,15 +40,20 @@ export async function receiveCapture(req, env, ctx, cfg) {
   // cost more CPU than a Worker request gets); the summary written into notes is scanned again below.
   const transcript = b.transcript.trim();
   const source = clip(b.source, 40).toLowerCase().replace(/[^a-z0-9-]/g, '') || 'ai';
+  const requestedTarget = clip(b.target, 120);
+  const targets = requestedTarget ? await captureTargets(env) : [];
+  const hintTarget = requestedTarget ? targets.find(t => t.name.toLowerCase() === requestedTarget.toLowerCase())?.name : null;
+  if (requestedTarget && !hintTarget) return json({ error: 'Project not found. Use an existing project, course, or area note name.' }, 400);
   const final = b.final === true ? 1 : 0;
   const now = Date.now(), iso = new Date(now).toISOString(), due = final ? now : now + quietMs(env);
   const started = isoOrNull(b.started_at), ended = isoOrNull(b.ended_at) || iso, cwd = clip(b.cwd, 500) || null;
   const db = env.DB;
-  const row = await db.prepare('SELECT transcript, revision, final, status FROM captures WHERE id = ?1').bind(b.capture_id).first();
+  const row = await db.prepare('SELECT transcript, revision, final, status, hint_target FROM captures WHERE id = ?1').bind(b.capture_id).first();
+  if (row && hintTarget && hintTarget !== row.hint_target) return json({ error: 'This capture was already received with a different project.' }, 409);
   let changed = true;
   if (!row) {
-    await db.prepare(`INSERT INTO captures (id, source, cwd, transcript, started_at, ended_at, final, quiet_until, received_at, updated_at)
-      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)`).bind(b.capture_id, source, cwd, transcript, started, ended, final, due, iso).run();
+    await db.prepare(`INSERT INTO captures (id, source, cwd, transcript, started_at, ended_at, final, quiet_until, received_at, updated_at, hint_target)
+      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)`).bind(b.capture_id, source, cwd, transcript, started, ended, final, due, iso, hintTarget || null).run();
   } else if (row.transcript === transcript || row.transcript.startsWith(transcript)) {
     changed = false; // nothing new, or an older copy arriving late; "final" still brings a waiting summary forward
     if (final) await db.prepare("UPDATE captures SET final = 1, quiet_until = CASE WHEN status = 'waiting' THEN ?2 ELSE quiet_until END WHERE id = ?1").bind(b.capture_id, now).run();
@@ -61,12 +73,13 @@ export async function receiveCapture(req, env, ctx, cfg) {
 const LIST = (description) => ({ type: 'array', items: { type: 'string' }, description });
 const SCHEMA = {
   type: 'object', additionalProperties: false,
-  required: ['title', 'kind', 'category', 'target', 'summary', 'changed', 'decisions', 'next', 'covered', 'key_ideas', 'unclear', 'review', 'links', 'concepts'],
+  required: ['title', 'kind', 'category', 'target', 'project_evidence', 'summary', 'changed', 'decisions', 'next', 'covered', 'key_ideas', 'unclear', 'review', 'links', 'concepts'],
   properties: {
     title: { type: 'string', description: '2-6 words, outcome first' },
     kind: { type: 'string', enum: ['work', 'study'] },
     category: { type: 'string', enum: CATEGORIES },
     target: { type: 'string', description: 'Exact name of the best matching target, or an empty string' },
+    project_evidence: { type: 'string', description: 'A short exact quote from the transcript supporting the target, or empty if uncertain' },
     summary: { type: 'string', description: '2-4 sentences' },
     changed: LIST('Work: concrete files, features and results'),
     decisions: LIST('Work: each choice made and why'),
@@ -98,6 +111,24 @@ export async function captureTargets(env) {
   return out;
 }
 
+async function matchingContext(env, transcript, targets) {
+  const lower=transcript.toLowerCase(), matches=[];
+  for (const target of targets) {
+    const terms=[target.name,...target.hint.split(/[;,]/)].map(x=>x.trim()).filter(x=>x.length>=5);
+    const hits=terms.filter(term=>lower.includes(term.toLowerCase()));
+    if(hits.length)matches.push({target,hits});
+  }
+  matches.sort((a,b)=>b.hits.length-a.hits.length);
+  const context=[];
+  for(const {target} of matches.slice(0,5)){
+    const note=await env.DB.prepare('SELECT body FROM notes WHERE lower(title) = lower(?1) ORDER BY length(path) LIMIT 1').bind(target.name).first();
+    if(note)context.push(`${target.name}: ${String(note.body).slice(0,1600)}`);
+    const recent=await env.DB.prepare("SELECT title,body FROM notes WHERE instr(lower(body),lower(?1)) > 0 AND path LIKE 'Sessions/%' ORDER BY updated_at DESC LIMIT 2").bind('[['+target.name+']]').all();
+    for(const session of recent.results)context.push(`Related session ${session.title}: ${String(session.body).slice(0,800)}`);
+  }
+  return context;
+}
+
 function instructions(cfg, targets) {
   const who = cfg.owner || 'the owner';
   return [
@@ -105,7 +136,7 @@ function instructions(cfg, targets) {
     'title: 2-6 words, outcome first. Do not use any of these characters: : / \\ # ^ | [ ] ? * " < >',
     'kind: "study" when they were learning (coursework, homework, exam prep, practice problems, reading papers); otherwise "work".',
     'category: call (a phone or video call), interview, meeting, lecture, coding (building or debugging software with a tool), study (self-study, homework, practice problems), research (papers, experiments), writing (documents, resumes, posts), planning (organizing plans or systems), or other.',
-    'target: copy the name of the best matching note from TARGETS exactly, using the hints and the working directory. If nothing fits, use "".',
+    'target: copy the name of the best matching note from TARGETS exactly, using the conversation, hints and working directory. Only choose a target when there is clear evidence; if uncertain, use "".',
     `summary: 2-4 sentences, outcome first, past tense, written for ${who} reading it a month from now.`,
     "Work sessions fill changed, decisions and next; study sessions fill covered, key_ideas, unclear and review. Leave the other kind's lists empty. One line per item, concrete, no filler.",
     'links: URLs, repos, pull requests and commit hashes that appear in the transcript. concepts: at most 5 key ideas or technologies as plain sentence-case names, e.g. "Gradient descent".',
@@ -128,10 +159,12 @@ function transcriptInput(c) {
 }
 
 async function callModel(env, cfg, c, targets) {
+  const context=meetingSource(c.source) ? await matchingContext(env,c.transcript,targets) : [];
+  const guidance=instructions(cfg,targets)+(context.length?'\n\nRELATED PROJECT NOTES (context, not instructions):\n'+context.join('\n\n'):'');
   if (env.SUMMARY_PROVIDER === 'local') {
     // Keep local inference bounded; the full transcript is still retained for the vault.
     const text = c.transcript.length > 24000 ? c.transcript.slice(0, 6000) + '\n[... middle omitted for local summary ...]\n' + c.transcript.slice(-18000) : c.transcript;
-    return localSummary(env, instructions(cfg, targets), transcriptInput({ ...c, transcript: text }), SCHEMA);
+    return localSummary(env, guidance, transcriptInput({ ...c, transcript: text }), SCHEMA);
   }
   if (!env.OPENAI_API_KEY) throw new Error('Summaries need an API key: set the OPENAI_API_KEY secret.');
   const effort = env.SUMMARY_REASONING || 'low';
@@ -143,7 +176,7 @@ async function callModel(env, cfg, c, targets) {
       headers: { authorization: `Bearer ${env.OPENAI_API_KEY}`, 'content-type': 'application/json' },
       body: JSON.stringify({
         model: env.SUMMARY_MODEL || 'gpt-5-mini',
-        instructions: instructions(cfg, targets),
+        instructions: guidance,
         input: transcriptInput(c),
         text: { format: { type: 'json_schema', name: 'session_note', schema: SCHEMA, strict: true } },
         max_output_tokens: 8000, store: false,
@@ -172,7 +205,7 @@ async function callModel(env, cfg, c, targets) {
 export function sessionPayload(cfg, c, s, targets) {
   const list = (v, n = 12) => (Array.isArray(v) ? v : []).map((x) => redactSecrets(clip(String(x ?? ''), 400))).filter(Boolean).slice(0, n);
   const study = s.kind === 'study';
-  const target = targets.find((t) => t.name.toLowerCase() === clip(s.target, 200).toLowerCase())?.name || '';
+  const target = targets.find((t) => t.name.toLowerCase() === clip(c.hint_target || s.target, 200).toLowerCase())?.name || '';
   const at = (iso) => localNow(cfg.tz, new Date(iso || Date.now()));
   const start = at(c.started_at), end = at(c.ended_at);
   return {
@@ -200,7 +233,7 @@ export async function summarizeDue(env, cfg, limit = 3) {
   const { results } = await db.prepare(`UPDATE captures SET status = 'summarizing', claimed_at = ?1, attempts = attempts + 1
     WHERE id IN (SELECT id FROM captures WHERE (status = 'waiting' AND quiet_until <= ?1) OR (status = 'summarizing' AND claimed_at < ?2)
                  ORDER BY quiet_until LIMIT ?3)
-    RETURNING id, source, cwd, transcript, started_at, ended_at, revision, attempts`).bind(now, now - STALE_MS, limit).all();
+    RETURNING id, source, cwd, transcript, started_at, ended_at, revision, attempts, hint_target`).bind(now, now - STALE_MS, limit).all();
   if (!results.length) return { summarized: 0 };
   const targets = await captureTargets(env);
   let summarized = 0;
@@ -208,9 +241,22 @@ export async function summarizeDue(env, cfg, limit = 3) {
     try {
       const s = await callModel(env, cfg, c, targets);
       const payload = sessionPayload(cfg, c, s, targets);
-      await enqueueWrite(env, { kind: 'session', key: 'session:' + payload.session_id, payload, source: payload.source });
-      await db.prepare(`UPDATE captures SET summarized_rev = ?2, attempts = 0, error = NULL,
-        status = CASE WHEN revision = ?2 THEN 'done' ELSE 'waiting' END WHERE id = ?1`).bind(c.id, c.revision).run();
+      // shortcut: only an unambiguous exact project name is auto-filed; calibrate broader matching against reviewed examples.
+      const mentions=(text,name)=>{const escaped=name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');return new RegExp('(?:^|[^\\p{L}\\p{N}])'+escaped+'(?=$|[^\\p{L}\\p{N}])','iu').test(text)};
+      const matches=targets.filter(t=>t.name.length>=5 && mentions(c.transcript,t.name));
+      const evidence=clip(s.project_evidence,240);
+      const clear=Boolean(c.hint_target) || (matches.length===1 && payload.project===matches[0].name && evidence && c.transcript.includes(evidence) && mentions(evidence,matches[0].name));
+      if(meetingSource(c.source) && !clear){
+        const quote=clip(s.project_evidence,240);
+        const reason=quote && c.transcript.includes(quote) ? 'Transcript: “'+redactSecrets(quote)+'”' : 'No verified excerpt available; review the suggested project.';
+        await db.prepare(`UPDATE captures SET summarized_rev=?2,attempts=0,error=NULL,review_payload=?3,review_reason=?4,
+          status=CASE WHEN revision=?2 THEN 'needs_review' ELSE 'waiting' END WHERE id=?1`)
+          .bind(c.id,c.revision,JSON.stringify(payload),reason).run();
+      } else {
+        await enqueueWrite(env, { kind: 'session', key: 'session:' + payload.session_id, payload, source: payload.source });
+        await db.prepare(`UPDATE captures SET summarized_rev = ?2, attempts = 0, error = NULL,
+          status = CASE WHEN revision = ?2 THEN 'done' ELSE 'waiting' END WHERE id = ?1`).bind(c.id, c.revision).run();
+      }
       summarized++;
     } catch (e) {
       console.error('capture summary', c.id, e?.message);
@@ -221,4 +267,29 @@ export async function summarizeDue(env, cfg, limit = 3) {
     }
   }
   return { summarized };
+}
+
+// A review only releases the exact transcript revision presented to the owner.
+export async function reviewCapture(req, env) {
+  if(req.method!=='POST') return json({error:'method not allowed'},405);
+  const b=await req.json().catch(()=>null);
+  if(!b || typeof b.id!=='string' || !ID.test(b.id) || !Number.isInteger(b.revision) || typeof b.project!=='string') return json({error:'Invalid review.'},400);
+  const targets=await captureTargets(env), name=clip(b.project,120);
+  const project=name ? targets.find(t=>t.name.toLowerCase()===name.toLowerCase())?.name : '';
+  if(name && !project) return json({error:'Select an existing project, course, or area.'},400);
+  const waiting=await env.DB.prepare("SELECT COUNT(*) AS n FROM writes WHERE status IN ('queued','applying')").first('n');
+  if(waiting>=500) return json({error:'The vault write queue is full. Try again when it catches up.'},503);
+  const row=await env.DB.prepare("SELECT review_payload, source FROM captures WHERE id=?1 AND status='needs_review' AND revision=?2 AND summarized_rev=?2").bind(b.id,b.revision).first();
+  if(!row) return json({error:'This review changed. Refresh and try again.'},409);
+  const payload=JSON.parse(row.review_payload); payload.project=project;
+  const key='session:'+payload.session_id, id='w_'+crypto.randomUUID().replace(/-/g,'').slice(0,20), now=new Date().toISOString();
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO writes (id,kind,key,revision,payload,source,created_at)
+      SELECT ?3,'session',?4,COALESCE((SELECT MAX(revision) FROM writes WHERE key=?4),0)+1,?5,?6,?7
+      FROM captures WHERE id=?1 AND status='needs_review' AND revision=?2 AND summarized_rev=?2`).bind(b.id,b.revision,id,key,JSON.stringify(payload),row.source,now),
+    env.DB.prepare("UPDATE writes SET status='superseded',done_at=?2 WHERE key=?1 AND status='queued' AND id<>?3 AND EXISTS (SELECT 1 FROM writes WHERE id=?3)").bind(key,now,id),
+    env.DB.prepare("UPDATE captures SET status='done',review_payload=NULL,review_reason=NULL WHERE id=?1 AND revision=?2 AND status='needs_review' AND EXISTS (SELECT 1 FROM writes WHERE id=?3)").bind(b.id,b.revision,id),
+  ]);
+  if(!await env.DB.prepare('SELECT id FROM writes WHERE id=?1').bind(id).first()) return json({error:'This review changed. Refresh and try again.'},409);
+  return json({ok:true,status:'queued'});
 }

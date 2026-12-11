@@ -90,7 +90,7 @@ test('a local capture summary goes through the Mac job queue into the normal vau
   let job;
   for (let i = 0; i < 20 && !job; i++) { await new Promise((r) => setTimeout(r, 5)); job = await claim(env); }
   assert.equal(job.kind, 'summary');
-  const result = { title: 'Fix deployment', kind: 'work', category: 'coding', target: '', summary: 'Fixed deployment.',
+  const result = { title: 'Fix deployment', kind: 'work', category: 'coding', target: '', project_evidence: '', summary: 'Fixed deployment.',
     changed: ['Fixed deploy.sh'], decisions: [], next: [], covered: [], key_ideas: [], unclear: [], review: [], links: [], concepts: [] };
   assert.equal((await done(env, job, result)).status, 200);
   assert.equal((await pending).summarized, 1);

@@ -27,6 +27,7 @@ __pycache__/
 *.pyc
 .venv/
 dist/
+g2-meetings/*.ehpk
 .DS_Store
 
 src/graph-bundle.js

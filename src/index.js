@@ -12,7 +12,7 @@ import { config } from './config.js';
 import { mcp } from './mcp.js';
 import { syncNotes } from './sync.js';
 import { applierApi } from './writes.js';
-import { receiveCapture, summarizeDue } from './capture.js';
+import { receiveCapture, reviewCapture, summarizeDue } from './capture.js';
 import { managerApi, requireManager } from './manager.js';
 import { ToolError } from './tools.js';
 import { viewerApi, viewerPage } from './viewer.js';
@@ -121,6 +121,11 @@ export default {
     const url = new URL(req.url);
     try {
       if (url.pathname === '/viewer' || url.pathname === '/viewer/graph-lib.js' || url.pathname.startsWith('/viewer/api/')) {
+        if (url.pathname === '/viewer/api/review') {
+          if (!(await signedIn(req, env))) return secure(json({error:'unauthorized'},401));
+          if (crossSite(req, url)) return secure(json({error:'forbidden'},403));
+          return secure(await reviewCapture(req, env));
+        }
         if (req.method !== 'GET') return secure(json({ error: 'method not allowed' }, 405));
         if (!(await signedIn(req, env))) return url.pathname === '/viewer' ? redirect('/login?next=%2Fviewer') : secure(json({ error: 'unauthorized' }, 401));
         if (url.pathname === '/viewer/graph-lib.js') return secure(new Response(graphBundle, { headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' } }));

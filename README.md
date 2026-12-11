@@ -51,7 +51,7 @@ flowchart LR
 
 ## Vault viewer
 
-Open `/viewer` on your Talisman instance and sign in with the owner password. The read-only viewer shows the synced note graph, folders, note contents, and recent capture and vault-write activity. Capture eligibility is the quiet-period deadline; processing can happen later on the scheduled sweep. The vault graph requires the context manager when `MANAGER_REQUIRED` is enabled.
+Open `/viewer` on your Talisman instance and sign in with the owner password. The read-only viewer shows the synced note graph, folders, note contents, and recent capture and vault-write activity. Activity shows each received capture, its earliest processing time, errors, and whether its session note is queued or saved. It refreshes every 10 seconds. Processing starts on a scheduled sweep and can be delayed if the summary processor or vault writer is offline; failed captures stop after three attempts and need attention. The vault graph requires the context manager when `MANAGER_REQUIRED` is enabled.
 
 ## Set up
 
@@ -201,3 +201,13 @@ Inspired by [Grimoire](https://github.com/JeremiahM37/grimoire) and the Commonpl
 ## License
 
 [MIT](LICENSE)
+
+### Meeting transcripts from a phone
+
+Talisman can receive a selectable-text Conversate PDF directly. After deploying the worker and applying migrations `0006_capture_target.sql` and `0007_capture_review.sql`, configure the iPhone share-sheet shortcut's Get Contents of URL action:
+
+- POST to `https://YOUR_TALISMAN_HOST/api/capture?source=conversate`, with `Authorization: Bearer YOUR_TALISMAN_TOKEN`.
+- Set the request body to Form and attach Shortcut Input as the `file` field. Leave Content-Type unset so Shortcuts adds the multipart boundary. Optionally add a text field named `target` with the exact title of an existing project, course, or area note. Leave it out to let the summary processor choose when the transcript provides enough evidence.
+- Show the response: a `capture_id` and `status: waiting` confirm receipt, not that the summary or vault note is complete. Check Activity for processing, the assigned project, and the vault-save status. The same PDF sent again is deduplicated; a different project cannot be supplied for an already received file.
+
+PDFs are limited to 10 MB and 200 pages, and extracted text to 1.5 MB. Scanned or encrypted PDFs are not supported. The extracted transcript is stored and saved as a separate vault note; the original PDF is not kept. The transcript is retained as submitted and is not passed through the coding capture hook's redaction, so review sensitive content before sharing. For Conversate and meeting captures, explicit sender-selected projects take priority. Otherwise, Talisman checks matching project notes and recent related sessions; an automatic placement requires an unambiguous project-name match and an exact supporting quote. Other matches wait in Activity under Needs project review, where you can choose a project or leave it unassigned. The matching rule is conservative but has not been measured for accuracy. Existing shortcuts that still point to Batcave continue using Batcave and will not appear as Talisman captures; changing their destination is a separate step and does not import older captures.

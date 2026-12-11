@@ -155,3 +155,72 @@ test('the cron trigger sweeps quiet chats, and targets come from project, course
   await Promise.all(waits);
   assert.equal((await writes(env)).length, 1);
 });
+
+function meetingPdf(text) {
+  const stream = `BT /F1 12 Tf 50 700 Td (${text}) Tj ET`;
+  const objects = ['<< /Type /Catalog /Pages 2 0 R >>', '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>', `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`];
+  let result = '%PDF-1.4\n'; const offsets = [0];
+  objects.forEach((object, i) => { offsets.push(result.length); result += `${i + 1} 0 obj\n${object}\nendobj\n`; });
+  const xref = result.length;
+  result += `xref\n0 6\n0000000000 65535 f \n${offsets.slice(1).map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('')}`;
+  return Buffer.from(result + `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
+}
+
+test('a PDF transcript gets a receipt, a project hint and an eligible session for the vault', async () => {
+  const env = await seeded(KEYED);
+  await putNotes(env, {notes:[{path:'Projects/Lantern.md',title:'Lantern',body:'---\ntype: project\n---\nA lamp.'}]});
+  const upload = async (bytes, target = 'Lantern') => {
+    const form = new FormData(); form.set('file', new Blob([bytes]), 'meeting.pdf'); form.set('target', target);
+    return call(env, '/api/capture?source=conversate', {method:'POST',headers:{authorization:`Bearer ${env.TALISMAN_TOKEN}`},body:form});
+  };
+  const pdf=meetingPdf('Discussed the Lantern launch.');
+  const response=await upload(pdf), receipt=await response.json();
+  assert.equal(response.status,200);
+  assert.equal(receipt.status,'waiting');
+  assert.match((await capture(env)).transcript,/Discussed the Lantern launch/);
+  assert.equal((await capture(env)).hint_target,'Lantern');
+  assert.equal((await capture(env)).source,'conversate');
+  assert.equal((await (await upload(pdf)).json()).changed,false);
+  fakeModel({target:''});
+  assert.equal((await summarizeDue(env,config(env))).summarized,1);
+  assert.equal((await writes(env))[0].payload.project,'Lantern');
+  assert.equal((await upload(Buffer.from('not pdf'))).status,400);
+  assert.equal((await upload(meetingPdf('unmatched'),'Not a real project')).status,400);
+});
+
+test('ambiguous meeting waits for project review and only one current review is queued', async () => {
+  const env=await seeded(KEYED);
+  await putNotes(env,{notes:[{path:'Projects/Lantern.md',title:'Lantern',body:'---\ntype: project\naliases: [reading lamp]\n---\nA reading lamp.'},{path:'Sessions/2026-12/Prior.md',title:'Prior',body:'---\ntype: session\nproject: "[[Lantern]]"\n---\nPrior meeting about batteries.'}]});
+  const modelCalls=fakeModel({target:'Lantern',project_evidence:'Discussed the reading lamp.'});
+  await send(env,{source:'conversate',transcript:'Discussed the reading lamp.',final:true});
+  assert.equal((await summarizeDue(env,config(env))).summarized,1);
+  assert.equal((await capture(env)).status,'needs_review');
+  assert.match(modelCalls[0].body.instructions,/RELATED PROJECT NOTES/);
+  assert.match(modelCalls[0].body.instructions,/Prior meeting about batteries/);
+  assert.equal((await writes(env)).length,0);
+  const {sessionCookie}=await import('../src/auth.js');
+  const headers={cookie:(await sessionCookie(env)).split(';')[0],'content-type':'application/json'};
+  const review=async (body,h=headers)=>call(env,'/viewer/api/review',{method:'POST',headers:h,body:JSON.stringify(body)});
+  const decision={id:'cap1234567890',revision:1,project:'Lantern'};
+  assert.equal((await review(decision,{'content-type':'application/json'})).status,401);
+  assert.equal((await review(decision,{...headers,origin:'https://evil.example'})).status,403);
+  assert.equal((await review({...decision,revision:2})).status,409);
+  assert.equal((await review({...decision,project:'Not a project'})).status,400);
+  assert.equal((await review(decision)).status,200);
+  assert.equal((await writes(env))[0].payload.project,'Lantern');
+  assert.equal((await capture(env)).status,'done');
+  assert.equal((await review(decision)).status,409);
+  assert.equal((await writes(env)).length,1);
+});
+
+test('a meeting explicitly mentioning a single selected project is queued automatically', async () => {
+  const env=await seeded(KEYED);
+  await putNotes(env,{notes:[{path:'Projects/Lantern.md',title:'Lantern',body:'---\ntype: project\n---\nA reading lamp.'}]});
+  fakeModel({target:'Lantern',project_evidence:'the Lantern project'});
+  await send(env,{source:'conversate',transcript:'Today we discussed the Lantern project.',final:true});
+  await summarizeDue(env,config(env));
+  assert.equal((await capture(env)).status,'done');
+  assert.equal((await writes(env))[0].payload.project,'Lantern');
+});

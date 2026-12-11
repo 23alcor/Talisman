@@ -162,6 +162,7 @@ def record(vault, path):
     text = path.read_text(encoding="utf-8")
     rel = ts.nfc(path.relative_to(vault).as_posix())
     return {"path": rel, "title": ts.nfc(path.stem), "folder": "/".join(rel.split("/")[:-1]), "tags": ts.tags_of(text),
+            "created_at": time.strftime("%Y-%m-%dT%H:%M", time.localtime(path.stat().st_birthtime)) if hasattr(path.stat(), "st_birthtime") else None,
             "updated_at": time.strftime("%Y-%m-%dT%H:%M", time.localtime(path.stat().st_mtime)),
             "hash": hashlib.sha256(text.encode()).hexdigest()[:32], "body": text}
 

@@ -93,6 +93,7 @@ def scan(vault, excludes):
                 "title": nfc(full.stem),
                 "folder": "/".join(parts[:-1]),
                 "tags": tags_of(text),
+                "created_at": time.strftime("%Y-%m-%dT%H:%M", time.localtime(full.stat().st_birthtime)) if hasattr(full.stat(), "st_birthtime") else None,
                 "updated_at": time.strftime("%Y-%m-%dT%H:%M", time.localtime(full.stat().st_mtime)),
                 "hash": hashlib.sha256(text.encode()).hexdigest()[:32],
                 "body": text,
@@ -151,8 +152,10 @@ def main():
     notes, skipped = scan(vault, excludes)
     if not notes:
         raise SystemExit(f"No notes found in {vault}; not syncing, so the mirror is left as it is.")
-    remote = request(url, token).get("hashes", {})
-    changed = [n for path, n in notes.items() if remote.get(path) != n["hash"]]
+    remote_state = request(url, token)
+    remote = remote_state.get("hashes", {})
+    missing_created = set(remote_state.get("missing_created", []))
+    changed = [n for path, n in notes.items() if remote.get(path) != n["hash"] or (path in missing_created and n["created_at"])]
     removed = [path for path in remote if path not in notes]
     if remote and len(removed) > MASS_DELETE * len(remote) and len(removed) > 20 and not a.allow_mass_delete:
         raise SystemExit(f"This would remove {len(removed)} of {len(remote)} notes from the mirror. "
