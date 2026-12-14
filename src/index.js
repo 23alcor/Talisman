@@ -17,6 +17,7 @@ import { managerApi, requireManager } from './manager.js';
 import { ToolError } from './tools.js';
 import { viewerApi, viewerPage } from './viewer.js';
 import graphBundle from './graph-bundle.js';
+import { iconBase64 } from './icon.js';
 import {
   authConfigured, bearer, checkPassword, clearFailures, consentPage, lockedOut, loginPage, recordFailure,
   safeNext, sameText, sessionCookie, signedIn, statusPage,
@@ -26,7 +27,7 @@ const SECURITY_HEADERS = {
   // same-origin, not no-referrer: with no-referrer, browsers send `Origin: null` on our own form posts.
   'x-content-type-options': 'nosniff', 'referrer-policy': 'same-origin', 'x-frame-options': 'DENY',
   // No form-action: Chrome applies it to the redirect after the consent form, which goes to the AI app's own site.
-  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'",
+  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; frame-ancestors 'none'; base-uri 'none'",
 };
 const secure = (res) => { const r = new Response(res.body, res); for (const [k, v] of Object.entries(SECURITY_HEADERS)) r.headers.set(k, v); return r; };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' } });
@@ -120,6 +121,10 @@ export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     try {
+      if (url.pathname === '/favicon.png' && req.method === 'GET') {
+        const bytes = Uint8Array.from(atob(iconBase64), c => c.charCodeAt(0));
+        return secure(new Response(bytes, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } }));
+      }
       if (url.pathname === '/viewer' || url.pathname === '/viewer/graph-lib.js' || url.pathname.startsWith('/viewer/api/')) {
         if (url.pathname === '/viewer/api/review') {
           if (!(await signedIn(req, env))) return secure(json({error:'unauthorized'},401));
@@ -131,7 +136,7 @@ export default {
         if (url.pathname === '/viewer/graph-lib.js') return secure(new Response(graphBundle, { headers: { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' } }));
         if (url.pathname === '/viewer') {
           const response = html(viewerPage);
-          response.headers.set('content-security-policy', "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+          response.headers.set('content-security-policy', "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
           return response;
         }
         if (!['/viewer/api/graph', '/viewer/api/note', '/viewer/api/activity'].includes(url.pathname)) return secure(json({ error: 'not found' }, 404));

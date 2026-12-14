@@ -6,7 +6,7 @@ const upstream = new URL('https://talisman.alcoberlabs.workers.dev');
 const publicOrigin = 'https://skull-fort.tail77d7cd.ts.net:8443';
 
 export function allowedPath(pathname, method) {
-  if (method === 'GET' && (pathname === '/' || pathname === '/login' || pathname === '/health' || pathname === '/viewer' || pathname === '/viewer/graph-lib.js' || ['/viewer/api/graph','/viewer/api/note','/viewer/api/activity'].includes(pathname))) return true;
+  if (method === 'GET' && (pathname === '/' || pathname === '/login' || pathname === '/health' || pathname === '/favicon.png' || pathname === '/viewer' || pathname === '/viewer/graph-lib.js' || ['/viewer/api/graph','/viewer/api/note','/viewer/api/activity'].includes(pathname))) return true;
   return method === 'POST' && ['/login','/logout','/viewer/api/review'].includes(pathname);
 }
 

@@ -4,6 +4,8 @@ import { allowedPath, headersForUpstream } from '../tailscale/viewer-proxy.mjs';
 
 test('private front end only forwards the viewer and its sign-in/review routes',()=>{
   assert.equal(allowedPath('/viewer','GET'),true);
+  assert.equal(allowedPath('/favicon.png','GET'),true);
+  assert.equal(allowedPath('/favicon.png','POST'),false);
   assert.equal(allowedPath('/viewer/api/review','POST'),true);
   assert.equal(allowedPath('/api/capture','POST'),false);
   assert.equal(allowedPath('/mcp','GET'),false);

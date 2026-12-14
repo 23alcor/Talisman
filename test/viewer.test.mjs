@@ -24,11 +24,18 @@ test('bundled viewer uses graph helpers that run in the browser', async () => {
 
 test('viewer is private, read-only, and shows mirror and queue data', async () => {
   const env = await seeded();
+  const icon = await call(env, '/favicon.png');
+  assert.equal(icon.status, 200);
+  assert.equal(icon.headers.get('content-type'), 'image/png');
+  assert.deepEqual([...new Uint8Array(await icon.arrayBuffer()).slice(0,8)], [137,80,78,71,13,10,26,10]);
   assert.equal((await call(env, '/viewer/api/graph')).status, 401);
   assert.equal((await call(env, '/viewer/graph-lib.js')).status, 401);
   const cookie = (await sessionCookie(env)).split(';')[0];
   const headers = { cookie };
-  assert.equal((await call(env, '/viewer', { headers })).status, 200);
+  const viewer = await call(env, '/viewer', { headers });
+  assert.equal(viewer.status, 200);
+  assert.match(await viewer.text(), /rel="icon"[^>]+href="\/favicon\.png"/);
+  assert.match(viewer.headers.get('content-security-policy'), /img-src 'self'/);
   const library = await call(env, '/viewer/graph-lib.js', { headers });
   assert.equal(library.status, 200);
   assert.match(library.headers.get('content-type'), /javascript/);
