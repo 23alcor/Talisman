@@ -34,7 +34,7 @@ test('viewer is private, read-only, and shows mirror and queue data', async () =
   const headers = { cookie };
   const viewer = await call(env, '/viewer', { headers });
   assert.equal(viewer.status, 200);
-  assert.match(await viewer.text(), /rel="icon"[^>]+href="\/favicon\.png"/);
+  assert.match(await viewer.text(), /rel="icon"[^>]+href="\/favicon\.png\?v=orbit-star"/);
   assert.match(viewer.headers.get('content-security-policy'), /img-src 'self'/);
   const library = await call(env, '/viewer/graph-lib.js', { headers });
   assert.equal(library.status, 200);

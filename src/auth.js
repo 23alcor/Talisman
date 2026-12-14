@@ -80,7 +80,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 function page(title, inner) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Talisman · ${esc(title)}</title><link rel="icon" type="image/png" href="/favicon.png"><link rel="apple-touch-icon" href="/favicon.png"><meta name="robots" content="noindex">
+<title>Talisman · ${esc(title)}</title><link rel="icon" type="image/png" href="/favicon.png?v=orbit-star"><link rel="apple-touch-icon" href="/favicon.png?v=orbit-star"><meta name="robots" content="noindex">
 <style>
 :root{--bg:#F4F4F5;--card:#FFF;--ink:#16171A;--muted:#5C5F66;--line:#DADBDF;--err:#B42318}
 @media (prefers-color-scheme:dark){:root{--bg:#0F1012;--card:#17181B;--ink:#E6E6E8;--muted:#A6A9B0;--line:#2A2B30;--err:#FF8A80}}
